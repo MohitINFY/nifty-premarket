@@ -1,0 +1,223 @@
+"""Live data for the dashboard: F&O stock list, prices (Yahoo Finance), news (Google News RSS)."""
+import calendar, csv, io, re, time, xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+from urllib.parse import quote
+
+import requests
+
+from names import NAMES
+
+BASE = Path(__file__).resolve().parent
+IST = timezone(timedelta(hours=5, minutes=30))
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"}
+LOTS_URL = "https://nsearchives.nseindia.com/content/fo/fo_mktlots.csv"
+YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{}.NS?range=2y&interval=1d"
+NEWS_URL = "https://news.google.com/rss/search?q={}&hl=en-IN&gl=IN&ceid=IN:en"
+
+BIG_MOVE = 4.0    # % move today that always gets its headlines shown
+NEWS_DAYS = 2     # how far back headlines are read
+
+# Headlines containing these are raised even if the price has not moved yet.
+RED_FLAGS = [
+    r"call(s|ed)? off", r"cessation of .{0,60}(joint venture|jv|agreement|arrangement|deal|pact)", r"scrap(s|ped)?", r"terminat\w+", r"cancel(s|led|ed)?", r"ends? .{0,30}(jv|joint venture|pact|deal|agreement)",
+    r"(jv|joint venture|deal|merger|acquisition).{0,30}(off|ends|fails|falls through|dropped)", r"pulls? out", r"withdraw(s|n)?",
+    r"raids?", r"search(es)? operation", r"fraud", r"probe", r"sebi (order|bars|ban)", r"show[- ]cause", r"tax (demand|notice)",
+    r"penalty", r"resign(s|ed|ation)", r"downgrad\w+", r"default", r"usfda", r"warning letter", r"block deal",
+    r"stake sale", r"pledge", r"plunge\w*", r"slump\w*", r"crash\w*", r"tank\w*", r"surge\w*", r"order win", r"wins? .{0,20}order",
+]
+RED = re.compile(r"\b(" + "|".join(RED_FLAGS) + r")\b", re.I)
+
+# Used only if the NSE list cannot be downloaded and there is no symbols.txt.
+FALLBACK = {
+    "RELIANCE": "Reliance Industries", "HDFCBANK": "HDFC Bank", "ICICIBANK": "ICICI Bank", "INFY": "Infosys",
+    "TCS": "Tata Consultancy Services", "SBIN": "State Bank of India", "BHARTIARTL": "Bharti Airtel", "ITC": "ITC",
+    "LT": "Larsen & Toubro", "AXISBANK": "Axis Bank", "KOTAKBANK": "Kotak Mahindra Bank", "HINDUNILVR": "Hindustan Unilever",
+    "BAJFINANCE": "Bajaj Finance", "MARUTI": "Maruti Suzuki", "SUNPHARMA": "Sun Pharma", "TITAN": "Titan Company",
+    "ASIANPAINT": "Asian Paints", "WIPRO": "Wipro", "HCLTECH": "HCL Technologies", "TATASTEEL": "Tata Steel",
+    "JSWSTEEL": "JSW Steel", "HINDALCO": "Hindalco", "ONGC": "ONGC", "NTPC": "NTPC", "POWERGRID": "Power Grid",
+    "ADANIENT": "Adani Enterprises", "ADANIPORTS": "Adani Ports", "ULTRACEMCO": "UltraTech Cement", "DIXON": "Dixon Technologies",
+    "ETERNAL": "Eternal", "TRENT": "Trent", "BEL": "Bharat Electronics", "HAL": "Hindustan Aeronautics", "DLF": "DLF",
+}
+
+
+def parse_lots(text):
+    """Stock rows of NSE's lot-size file (index rows come before the 'Individual Securities' line)."""
+    out, stocks = {}, False
+    for row in csv.reader(io.StringIO(text)):
+        if len(row) < 2:
+            continue
+        name, sym = row[0].strip(), row[1].strip().upper()
+        if "individual securities" in name.lower():
+            stocks = True
+        elif stocks and name and re.fullmatch(r"[A-Z0-9&\-]+", sym) and sym != "SYMBOL":
+            out[sym] = name
+    return out
+
+
+def universe():
+    """Returns ({symbol: company name}, warning or '')."""
+    own = BASE / "symbols.txt"
+    if own.exists():
+        syms = {}
+        for line in own.read_text(encoding="utf-8").splitlines():
+            sym, _, name = line.partition(",")
+            if sym.strip():
+                syms[sym.strip().upper()] = name.strip() or sym.strip().upper()
+        return syms, ""
+    cache = BASE / "fo_mktlots.csv"
+    try:
+        r = requests.get(LOTS_URL, headers=UA, timeout=15)
+        r.raise_for_status()
+        syms = parse_lots(r.text)
+        if len(syms) < 50:
+            raise ValueError("unexpected file")
+        cache.write_text(r.text, encoding="utf-8")
+        return syms, ""
+    except Exception as e:
+        if cache.exists():
+            return parse_lots(cache.read_text(encoding="utf-8")), "NSE stock list not reachable; using the last saved copy."
+        return dict(FALLBACK), f"NSE stock list not reachable ({type(e).__name__}); only {len(FALLBACK)} large stocks are covered."
+
+
+def months_back(day, n):
+    y, m = divmod(day.year * 12 + day.month - 1 - n, 12)
+    return day.replace(year=y, month=m + 1, day=min(day.day, calendar.monthrange(y, m + 1)[1]))
+
+
+def summarise(chart):
+    """One Yahoo chart result -> price, today's change and period returns."""
+    meta = chart["meta"]
+    stamps = chart["timestamp"]
+    close = chart["indicators"]["quote"][0]["close"]
+    adj = (chart["indicators"].get("adjclose") or [{}])[0].get("adjclose") or close
+    bars = [(datetime.fromtimestamp(t, IST).date(), c, a) for t, c, a in zip(stamps, close, adj) if c and a]
+    price = meta.get("regularMarketPrice") or bars[-1][1]
+    day = datetime.fromtimestamp(meta.get("regularMarketTime") or stamps[-1], IST).date()
+    before = [b for b in bars if b[0] < day]
+    res = {"price": round(price, 2), "date": day.isoformat(),
+           "day": round((price / before[-1][1] - 1) * 100, 2) if before else None}
+    targets = {"1W": day - timedelta(days=7), "1M": months_back(day, 1),
+               "3M": months_back(day, 3), "1Y": months_back(day, 12),
+               "6M": months_back(day, 6), "YTD": day.replace(month=1, day=1) - timedelta(days=1),
+               "3Y": months_back(day, 36), "5Y": months_back(day, 60)}
+    for key, target in targets.items():
+        base = [b for b in bars if b[0] <= target]   # last close on or before that date
+        res[key] = round((price / base[-1][2] - 1) * 100, 2) if base else None
+    return res
+
+
+def fetch_price(symbol, url=YAHOO_URL):
+    for attempt in range(3):
+        try:
+            r = requests.get(url.format(quote(symbol)), headers=UA, timeout=15)
+            if r.status_code == 429:
+                time.sleep(2 * (attempt + 1))
+                continue
+            r.raise_for_status()
+            return summarise(r.json()["chart"]["result"][0])
+        except Exception:
+            time.sleep(1)
+    return None
+
+
+def short_name(name):
+    return re.sub(r"\b(limited|ltd)\b\.?", "", name, flags=re.I).strip(" .")
+
+
+def aliases(symbol, name):
+    return NAMES.get(symbol) or [short_name(name)]
+
+
+# Other organisations whose names contain a listed stock's name.
+NOT_LISTED = ["Reserve Bank of India", "Central Bank of India", "South Indian Bank", "L&T Technology"]
+
+
+def other_names(words):
+    """Longer names that contain one of these, e.g. "L&T Finance" when looking for "L&T"."""
+    everyone = [a for v in NAMES.values() for a in v] + NOT_LISTED
+    return [o for o in everyone if o not in words
+            and any(re.search(r"(?<!\w)" + re.escape(w) + r"(?!\w)", o, re.I) for w in words)]
+
+
+def mentions(headline, symbol, name):
+    """True if a headline is about this stock (and not a longer name such as "L&T Finance")."""
+    words = aliases(symbol, name) + [symbol]
+    others = sorted(other_names(words), key=len, reverse=True)
+    if others:
+        headline = re.sub("|".join(map(re.escape, others)), " ", headline, flags=re.I)
+    pattern = r"(?<![\w&])(" + "|".join(map(re.escape, words)) + r")(?![\w&])"
+    return bool(re.search(pattern, headline.replace("\u2019", "'"), re.I))
+
+
+def parse_news(xml_text, symbol, name, now=None):
+    now = now or datetime.now(timezone.utc)
+    items = []
+    for it in ET.fromstring(xml_text).iter("item"):
+        title, link = it.findtext("title", ""), it.findtext("link", "")
+        try:
+            when = parsedate_to_datetime(it.findtext("pubDate", ""))
+        except (TypeError, ValueError):
+            continue
+        if now - when > timedelta(days=NEWS_DAYS) or not link.startswith(("http://", "https://")):
+            continue
+        if not mentions(title.rsplit(" - ", 1)[0], symbol, name):
+            continue
+        items.append({"title": title, "link": link, "time": when.astimezone(IST).strftime("%d %b %H:%M"),
+                      "ts": when.timestamp(), "flag": bool(RED.search(title))})
+    return sorted(items, key=lambda x: -x["ts"])
+
+
+def fetch_news(symbol, name):
+    """List of headlines, or None if the news could not be checked."""
+    names = " OR ".join(f'"{a}"' for a in aliases(symbol, name))
+    q = quote(f"({names}) (share OR shares OR stock) when:{NEWS_DAYS}d")
+    try:
+        r = requests.get(NEWS_URL.format(q), headers=UA, timeout=15)
+        r.raise_for_status()
+        return parse_news(r.content, symbol, name)
+    except Exception:
+        return None
+
+
+def collect(progress=lambda msg: None):
+    syms, warning = universe()
+    prices, news = {}, {}
+    with ThreadPoolExecutor(8) as pool:
+        for i, (s, p) in enumerate(zip(syms, pool.map(fetch_price, syms)), 1):
+            if p:
+                prices[s] = p
+            progress(f"Prices {i}/{len(syms)}")
+    if not prices:
+        raise RuntimeError("No prices received from Yahoo Finance. Check your internet connection and try again.")
+    with ThreadPoolExecutor(4) as pool:
+        for i, (s, n) in enumerate(zip(syms, pool.map(lambda s: fetch_news(s, syms[s]), syms)), 1):
+            news[s] = n
+            progress(f"News {i}/{len(syms)}")
+
+    watch = []
+    for s, name in syms.items():
+        move = (prices.get(s) or {}).get("day")
+        items = news.get(s) or []
+        flagged = [n for n in items if n["flag"]]
+        big = move is not None and abs(move) >= BIG_MOVE
+        if big or flagged:
+            watch.append({"symbol": s, "name": name, "day": move, "price": (prices.get(s) or {}).get("price"),
+                          "big": big, "checked": news.get(s) is not None,
+                          "news": (flagged + [n for n in items if not n["flag"]])[:4]})
+    # Big movers first (largest move first), then news-only alerts (newest first).
+    watch.sort(key=lambda w: (not w["big"], -abs(w["day"] or 0) if w["big"] else -max(n["ts"] for n in w["news"])))
+
+    return {
+        "updated": datetime.now(IST).strftime("%d %b %Y %H:%M:%S IST"),
+        "price_date": max(p["date"] for p in prices.values()),
+        "warning": warning, "total": len(syms), "big_move": BIG_MOVE,
+        "no_price": sorted(set(syms) - set(prices)),
+        "no_news": sorted(s for s in syms if news.get(s) is None),
+        "watch": watch,
+        "headlines": sorted((dict(n, symbol=s) for s in syms for n in (news.get(s) or [])),
+                            key=lambda n: -n["ts"])[:800],
+        "stocks": [{"symbol": s, "name": syms[s], **p} for s, p in prices.items()],
+    }

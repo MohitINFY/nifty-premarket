@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nifty F&amp;O dashboard</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#17202a;--mute:#66707b;--line:#e3e6ea;--up:#0a7d46;--down:#c0392b;--accent:#1f5fbf}
+@media(prefers-color-scheme:dark){:root{--bg:#12151a;--card:#1b2027;--ink:#e8ebef;--mute:#9aa4af;--line:#2b323c;--up:#3fc47f;--down:#ff7b6b;--accent:#7fb0ff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif}
+header,main{max-width:1200px;margin:0 auto;padding:14px 16px}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center}h1{font-size:19px;margin:0 auto 0 0}
+h2{font-size:15px;margin:18px 0 8px}h3{font-size:14px;margin:0 0 6px}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:7px;padding:6px 14px;cursor:pointer}
+button.main,button.tab.on{background:var(--accent);border-color:var(--accent);color:var(--bg)}button:disabled{opacity:.55;cursor:default}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:10px;overflow-x:auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(520px,1fr));gap:10px}
+@media(max-width:600px){.grid{grid-template-columns:1fr}}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+table{width:100%;border-collapse:collapse}td{padding:3px 2px;border-bottom:1px solid var(--line)}td+td{text-align:right}
+.up{color:var(--up)}.down{color:var(--down)}.mute{color:var(--mute)}.warn{color:var(--down)}
+a{color:var(--accent);text-decoration:none}ul{margin:6px 0 0;padding-left:18px}
+.tag{font-size:11px;border:1px solid var(--down);color:var(--down);border-radius:4px;padding:0 4px;margin-right:5px}
+iframe{width:100%;height:80vh;border:1px solid var(--line);border-radius:10px;background:#fff}
+.cards{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}
+.row{display:flex;justify-content:space-between;gap:8px;padding:2px 0}
+.idx th{font-weight:600;text-align:right;padding:3px 6px}.idx th:first-child{text-align:left}.idx td{padding:3px 6px;white-space:nowrap}
+.list{max-height:420px;overflow:auto}.list div{padding:4px 0;border-bottom:1px solid var(--line)}
+input#find{font:inherit;padding:6px 10px;width:280px;max-width:100%;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--ink)}
+.big{max-height:70vh;overflow:auto}.big th{position:sticky;top:0;background:var(--card);cursor:pointer;white-space:nowrap}
+.big td+td{text-align:right}#sfind,#sind{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--ink)}
+[hidden]{display:none}
+</style></head><body>
+<header>
+  <h1>Nifty F&amp;O dashboard</h1>
+  <button class="tab on" data-tab="pm">Pre-market &amp; macro</button>
+  <button class="tab" data-tab="indices">Indices</button>
+  <button class="tab" data-tab="macro">Live macro</button>
+  <button class="tab" data-tab="today">Stock alerts</button>
+  <button class="tab" data-tab="news">News</button>
+  <button class="tab" data-tab="perf">F&amp;O performance</button>
+  <button class="tab" data-tab="small">Smallcap 500</button>
+  <label class="mute"><input type="checkbox" id="auto"> auto every 5 min</label>
+  <button class="main" id="refresh">Refresh</button>
+</header>
+<main>
+  <div id="status" class="mute"></div>
+  <section id="pm">
+    <h2>Original pre-market report <button id="build">Rebuild report</button> <span id="rstat" class="mute"></span></h2>
+    <iframe id="report" title="Pre-market report"></iframe>
+  </section>
+  <section id="indices" hidden><div id="istat" class="mute">Loading…</div><div id="ibody"></div></section>
+  <section id="macro" hidden><div id="mstat" class="mute">Loading…</div><div class="cards" id="mbody"></div></section>
+  <section id="today" hidden>
+    <h2>Stocks to check: big moves and alert headlines</h2>
+    <div id="watch"></div>
+  </section>
+  <section id="news" hidden>
+    <p><input id="find" placeholder="Search stock or word, e.g. DIXON"> <label><input type="checkbox" id="only"> alerts only</label></p>
+    <h2>NSE filings, F&amp;O stocks, last 2 days</h2><div id="fstat" class="mute">Loading…</div><div class="card list" id="filings"></div>
+    <h2>Stock headlines</h2><div class="card list" id="heads"></div>
+    <h2>Market and economy</h2><div id="kstat" class="mute"></div><div class="card list" id="mkt"></div>
+  </section>
+  <section id="small" hidden>
+    <p><input id="sfind" placeholder="Search symbol or company"> <select id="sind"></select> <button id="sgo">Refresh small caps</button></p>
+    <div id="sstat" class="mute">Loading…</div>
+    <p class="mute">Click a column to sort; click again to reverse. 3Y and 5Y are total change, not per year. n/a means not enough price history.</p>
+    <div class="card big"><table class="idx" id="stable"></table></div>
+  </section>
+  <section id="perf" hidden>
+    <p class="mute">Price change from the last close on or before the start of each period to the latest price.</p>
+    <div class="grid" id="periods"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pct = v => v == null ? '<span class="mute">n/a</span>' : `<span class="${v>=0?'up':'down'}">${v>=0?'+':''}${v.toFixed(2)}%</span>`;
+let shown = null, built, timer;
+
+let news = {filings: [], heads: [], mkt: []};
+function drawNews(){
+  const q = $('find').value.trim().toUpperCase(), only = $('only').checked;
+  for(const [id, rows] of Object.entries(news)){
+    const hit = rows.filter(n => (!only || n.flag) && (!q || `${n.symbol || ''} ${n.title}`.toUpperCase().includes(q))).slice(0, 300);
+    $(id).innerHTML = hit.map(n => `<div>${n.flag?'<span class="tag">alert</span>':''}${n.symbol?`<b>${esc(n.symbol)}</b> `:''}${/^https?:/.test(n.link)?`<a href="${esc(n.link)}" target="_blank" rel="noopener">${esc(n.title)}</a>`:esc(n.title)} <span class="mute">${esc(n.time)}</span></div>`).join('') || '<div class="mute">Nothing to show.</div>';
+  }
+}
+
+function render(d){
+  news.heads = d.headlines || [];
+  drawNews();
+  $('watch').innerHTML = d.watch.map(w => `<div class="card"><b>${esc(w.symbol)}</b> <span class="mute">${esc(w.name)}</span>
+    &nbsp; ${w.price ?? ''} &nbsp; ${pct(w.day)}
+    ${w.news.length ? '<ul>' + w.news.map(n => `<li>${n.flag?'<span class="tag">alert</span>':''}<a href="${esc(n.link)}" target="_blank" rel="noopener">${esc(n.title)}</a> <span class="mute">${esc(n.time)}</span></li>`).join('') + '</ul>'
+      : `<div class="warn">${w.checked ? 'No recent headline found. Check NSE filings.' : 'News could not be checked for this stock.'}</div>`}
+    </div>`).join('') || `<div class="card">No stock moved ${d.big_move}% or more, and no alert headlines were found.</div>`;
+
+  $('periods').innerHTML = [['1W','1 week'],['1M','1 month'],['3M','3 months'],['1Y','1 year']].map(([k,label]) => {
+    const list = d.stocks.filter(s => s[k] != null).sort((a,b) => b[k]-a[k]);
+    const table = (title, rows) => `<div><h3>${title}</h3><table>${rows.map(s => `<tr><td title="${esc(s.name)}">${esc(s.symbol)}</td><td>${s.price}</td><td>${pct(s[k])}</td></tr>`).join('')}</table></div>`;
+    const n = Math.min(10, Math.floor(list.length/2));
+    return `<div class="card"><h3>Last ${label} <span class="mute">(${list.length} stocks)</span></h3><div class="two">${table('Best', list.slice(0,n))}${table('Worst', list.slice(-n).reverse())}</div></div>`;
+  }).join('');
+}
+
+async function poll(){
+  clearTimeout(timer);
+  let busy = false;
+  try{
+    const s = await (await fetch('/api/data')).json();
+    const d = s.data, r = s.report;
+    let msg = s.busy ? `Refreshing… ${esc(s.progress)}` : d ? `Updated ${esc(d.updated)} · prices dated ${esc(d.price_date)} · ${d.stocks.length}/${d.total} stocks` : 'No data yet.';
+    if(s.error) msg += ` <div class="warn">Refresh failed: ${esc(s.error)}${d?' Showing the older data.':''}</div>`;
+    if(d?.warning) msg += `<div class="warn">${esc(d.warning)}</div>`;
+    if(d?.no_price.length) msg += `<div class="warn">No price for: ${esc(d.no_price.join(', '))}</div>`;
+    if(d?.no_news.length) msg += `<div class="warn">News NOT checked for ${d.no_news.length} stocks: ${esc(d.no_news.slice(0,15).join(', '))}${d.no_news.length>15?' …':''}</div>`;
+    $('status').innerHTML = msg;
+    if(d && d.updated !== shown){ render(d); shown = d.updated; }
+    $('refresh').disabled = s.busy;
+    $('build').disabled = r.busy || !r.has_script;
+    $('rstat').textContent = !r.has_script ? 'premarket.py not found, showing the last saved report.'
+      : r.busy ? 'Running premarket.py, this takes a few minutes…' : r.error ? 'Failed: ' + r.error
+      : r.built ? 'Built ' + new Date(r.built*1000).toLocaleString() : '';
+    if(built !== r.built) $('report').src = '/report?' + r.built;
+    built = r.built;
+    busy = s.busy || r.busy;
+  }catch(e){ $('status').innerHTML = '<span class="warn">Cannot reach the app. Is python app.py still running?</span>'; }
+  timer = setTimeout(poll, busy ? 1500 : 15000);
+}
+const post = async url => { await fetch(url, {method:'POST'}); poll(); };
+const num = v => v == null ? '–' : v.toLocaleString('en-IN', {maximumFractionDigits: 2, minimumFractionDigits: 2});
+const note = x => `Updated ${esc(x.updated || 'never')}` + (x.error ? ` <div class="warn">Could not refresh: ${esc(x.error)}${x.data ? ' Showing older data.' : ''}</div>` : '');
+let tab = 'pm';
+
+async function loadIndices(){
+  try{
+    const x = await (await fetch('/api/indices')).json();
+    $('istat').innerHTML = note(x);
+    if(!x.data) return;
+    $('ibody').innerHTML = Object.entries(x.data).filter(([,rows]) => rows.length).map(([title, rows]) =>
+      `<h2>${esc(title)}</h2><div class="card"><table class="idx"><thead><tr><th>Index</th><th>Last</th><th>Today</th><th>1 week</th><th>1 month</th><th>1 year</th><th>Below 52w high</th><th>Up / down</th></tr></thead><tbody>${
+      rows.map(r => `<tr><td>${esc(r.name)}</td><td>${num(r.last)}</td><td>${pct(r.day)}</td><td>${pct(r['1W'])}</td><td>${pct(r['1M'])}</td><td>${pct(r['1Y'])}</td><td>${r.high ? pct((r.last/r.high-1)*100) : '–'}</td><td>${esc(r.adv ?? '–')} / ${esc(r.dec ?? '–')}</td></tr>`).join('')}</tbody></table></div>`).join('');
+  }catch(e){ $('istat').innerHTML = '<span class="warn">Cannot reach the app.</span>'; }
+}
+async function loadMacro(){
+  try{
+    const x = await (await fetch('/api/macro')).json();
+    $('mstat').innerHTML = note(x) + ' · change is against the previous daily close';
+    if(!x.data) return;
+    const groups = {};
+    x.data.forEach(q => (groups[q.group] ||= []).push(q));
+    const move = (v, u) => v == null ? '' : `<span class="${v>=0?'up':'down'}">${v>=0?'+':''}${v.toFixed(u==='bp'?1:2)}${u}</span>`;
+    $('mbody').innerHTML = Object.entries(groups).map(([g, qs]) => `<div class="card"><h3>${esc(g)}</h3>${qs.map(q =>
+      `<div class="row"><span>${esc(q.label)}</span><span>${q.last == null ? '<span class="warn">no data</span>' : `${num(q.last)} ${move(q.chg, q.unit)} <span class="mute">1w</span> ${move(q.week, q.unit)}`}</span></div>`).join('')}</div>`).join('');
+  }catch(e){ $('mstat').innerHTML = '<span class="warn">Cannot reach the app.</span>'; }
+}
+async function loadNews(){
+  try{
+    const x = await (await fetch('/api/news')).json();
+    $('fstat').innerHTML = note(x.filings); $('kstat').innerHTML = note(x.market);
+    news.filings = x.filings.data || []; news.mkt = x.market.data || [];
+    drawNews();
+  }catch(e){ $('fstat').innerHTML = '<span class="warn">Cannot reach the app.</span>'; }
+}
+$('find').oninput = $('only').onchange = drawNews;
+const periods = ['day','1W','1M','3M','6M','YTD','1Y','3Y','5Y'];
+let small = null, sortKey = '1M', dir = -1, stimer;
+function drawSmall(){
+  if(!small) return;
+  const q = $('sfind').value.trim().toUpperCase(), ind = $('sind').value;
+  const val = s => s[sortKey];
+  const rows = small.stocks.filter(s => (!ind || s.industry === ind) && (!q || `${s.symbol} ${s.name}`.toUpperCase().includes(q)))
+    .sort((a,b) => val(a) == null ? 1 : val(b) == null ? -1 : (val(a) > val(b) ? 1 : val(a) < val(b) ? -1 : 0) * dir);
+  const head = [['symbol','Stock'],['industry','Industry'],['price','Price'], ...periods.map(p => [p, p === 'day' ? 'Today' : p])];
+  $('stable').innerHTML = `<thead><tr>${head.map(([k,l]) => `<th data-k="${k}">${l}${k===sortKey ? (dir>0?' ▲':' ▼') : ''}</th>`).join('')}</tr></thead><tbody>${
+    rows.map(s => `<tr><td title="${esc(s.name)}"><b>${esc(s.symbol)}</b>${s.date < small.latest ? ` <span class="warn" title="Last price ${esc(s.date)}">old</span>` : ''}</td><td>${esc(s.industry)}</td><td>${num(s.price)}</td>${periods.map(p => `<td>${pct(s[p])}</td>`).join('')}</tr>`).join('')}</tbody>`;
+  document.querySelectorAll('#stable th').forEach(th => th.onclick = () => {
+    const k = th.dataset.k;
+    dir = k === sortKey ? -dir : (k === 'symbol' || k === 'industry') ? 1 : -1;
+    sortKey = k; drawSmall();
+  });
+}
+let sshown = null;
+async function loadSmall(){
+  clearTimeout(stimer);
+  try{
+    const x = await (await fetch('/api/smallcap')).json();
+    const d = x.data;
+    let msg = x.busy ? `Fetching 5 years of prices… ${esc(x.progress)}` : d ? `Updated ${esc(d.updated)} · ${d.stocks.length}/${d.total} stocks` : 'No data yet.';
+    if(x.error) msg += `<div class="warn">${esc(x.error)}</div>`;
+    if(d?.warning) msg += `<div class="warn">${esc(d.warning)}</div>`;
+    if(d?.no_price.length) msg += `<div class="warn">No price for ${d.no_price.length}: ${esc(d.no_price.slice(0,15).join(', '))}${d.no_price.length>15?' …':''}</div>`;
+    $('sstat').innerHTML = msg;
+    $('sgo').disabled = x.busy;
+    if(d && d.updated !== sshown){
+      small = d; sshown = d.updated;
+      const keep = $('sind').value;
+      $('sind').innerHTML = '<option value="">All industries</option>' + [...new Set(d.stocks.map(s => s.industry))].sort().map(i => `<option>${esc(i)}</option>`).join('');
+      $('sind').value = keep;
+      drawSmall();
+    }
+    if(x.busy) stimer = setTimeout(loadSmall, 1500);
+    else if(!d && !x.error) await refreshSmall();
+  }catch(e){ $('sstat').innerHTML = '<span class="warn">Cannot reach the app.</span>'; }
+}
+async function refreshSmall(){ await fetch('/api/smallcap/refresh', {method:'POST'}); loadSmall(); }
+$('sfind').oninput = $('sind').onchange = drawSmall;
+$('sgo').onclick = refreshSmall;
+const load = () => tab === 'small' ? loadSmall() : tab === 'news' ? loadNews() : tab === 'indices' ? loadIndices() : tab === 'macro' ? loadMacro() : null;
+
+$('refresh').onclick = () => { post('/api/refresh'); load(); };
+$('build').onclick = () => post('/api/report');
+setInterval(() => $('auto').checked && post('/api/refresh'), 300000);
+setInterval(() => !document.hidden && load(), 30000);     // index and macro tabs stay live
+document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
+  tab = b.dataset.tab;
+  document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('main > section').forEach(s => s.hidden = s.id !== tab);
+  load();
+});
+fetch('/api/data').then(r => r.json()).then(s => s.data || s.busy ? poll() : post('/api/refresh'));
+</script></body></html>
