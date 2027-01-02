@@ -126,7 +126,7 @@ async function poll(){
     if(s.error) msg += ` <div class="warn">Refresh failed: ${esc(s.error)}${d?' Showing the older data.':''}</div>`;
     if(d?.warning) msg += `<div class="warn">${esc(d.warning)}</div>`;
     if(d?.no_price.length) msg += `<div class="warn">No price for: ${esc(d.no_price.join(', '))}</div>`;
-    if(d?.no_news.length) msg += `<div class="warn">News NOT checked for ${d.no_news.length} stocks: ${esc(d.no_news.slice(0,15).join(', '))}${d.no_news.length>15?' …':''}</div>`;
+    if(d?.no_news.length) msg += `<div class="warn">News NOT checked for ${d.no_news.length} stocks: ${esc(d.no_news.slice(0,15).join(', '))}${d.no_news.length>15?' …':''}<br>${esc(d.news_problem || '')}</div>`;
     $('status').innerHTML = msg;
     if(d && d.updated !== shown){ render(d); shown = d.updated; }
     $('refresh').disabled = s.busy;
@@ -299,10 +299,13 @@ function drawMom(d){
 async function loadMom(){
   clearTimeout(mtimer);
   try{
-    const x = await (await fetch('/api/momentum')).json();
+    const res = await fetch('/api/momentum');
+    if(!res.ok){ $('mstatm').innerHTML = '<span class="warn">The running app is an older version. Close its window and start it again, then reload this page.</span>'; return; }
+    const x = await res.json();
     const d = x.data;
     let msg = x.busy ? `Running… ${esc(x.progress)}` : d ? `Run ${esc(d.run)} · latest prices ${esc(d.price_date)}` : 'Not run yet.';
     if(x.error) msg += ` <span class="warn">${esc(x.error)}</span>`;
+    if(d?.news_problem) msg += ` <span class="warn">${esc(d.news_problem)}</span>`;
     $('mstatm').innerHTML = msg;
     $('mgo').disabled = x.busy;
     if(d && d.run !== mshown){ drawMom(d); mshown = d.run; }
@@ -310,7 +313,7 @@ async function loadMom(){
     else if(!x.error && (!d || d.run_date !== x.today)) await runMom();     // first visit of the day
   }catch(e){ $('mstatm').innerHTML = '<span class="warn">Cannot reach the app.</span>'; }
 }
-async function runMom(){ await fetch('/api/momentum/refresh', {method:'POST'}); loadMom(); }
+async function runMom(){ if((await fetch('/api/momentum/refresh', {method:'POST'})).ok) loadMom(); }
 $('mgo').onclick = runMom;
 const load = () => tab === 'mom' ? loadMom() : tab === 'top' ? loadTop() : tab === 'small' ? loadSmall() : tab === 'news' ? loadNews() : tab === 'indices' ? loadIndices() : tab === 'macro' ? loadMacro() : null;
 

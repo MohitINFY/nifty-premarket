@@ -71,7 +71,7 @@ def collect(progress=lambda msg: None):
     res = {"run": datetime.now(market.IST).strftime("%d %b %Y %H:%M IST"),
            "run_date": datetime.now(market.IST).date().isoformat(),
            "price_date": max(p["date"] for p in prices.values() if p),
-           "nifty": nifty, "buckets": {}}
+           "nifty": nifty, "news_problem": market.news_problem(), "buckets": {}}
     for name, members in buckets.items():
         rows = []
         for s in members:

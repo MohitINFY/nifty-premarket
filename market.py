@@ -1,5 +1,5 @@
 """Live data for the dashboard: F&O stock list, prices (Yahoo Finance), news (Google News RSS)."""
-import calendar, csv, io, re, time, xml.etree.ElementTree as ET
+import calendar, csv, io, re, threading, time, xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -207,16 +207,48 @@ def parse_news(xml_text, symbol, name, now=None, days=NEWS_DAYS):
     return sorted(items, key=lambda x: -x["ts"])
 
 
+NEWS_GAP = 0.7          # seconds between news requests, so Google is not flooded
+NEWS_KEEP = 20 * 60     # reuse an answer for this long
+NEWS_PAUSE = 10 * 60    # stop asking for this long after Google refuses
+_news = {"cache": {}, "next": 0.0, "blocked": 0.0, "problem": ""}
+_news_lock = threading.Lock()
+
+
+def news_problem():
+    return _news["problem"]
+
+
 def fetch_news(symbol, name, days=NEWS_DAYS):
     """List of headlines, or None if the news could not be checked."""
+    key = (symbol, days)
+    old = _news["cache"].get(key)
+    if old and time.time() - old[0] < NEWS_KEEP:
+        return old[1]
+    fallback = old[1] if old else None
+    with _news_lock:                      # take a turn, spaced NEWS_GAP apart
+        wait = _news["next"] - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        _news["next"] = time.time() + NEWS_GAP
+    if time.time() < _news["blocked"]:
+        return fallback
     names = " OR ".join(f'"{a}"' for a in aliases(symbol, name))
     q = quote(f"({names}) (share OR shares OR stock) when:{days}d")
     try:
         r = requests.get(NEWS_URL.format(q), headers=UA, timeout=15)
+        if r.status_code in (429, 503):
+            _news["blocked"] = time.time() + NEWS_PAUSE
+            _news["problem"] = (f"Google News is limiting requests (HTTP {r.status_code}). "
+                                "Wait 10 minutes or more before refreshing again.")
+            return fallback
         r.raise_for_status()
-        return parse_news(r.content, symbol, name, days=days)
-    except Exception:
-        return None
+        items = parse_news(r.content, symbol, name, days=days)
+    except Exception as e:
+        _news["problem"] = f"Last news error: {type(e).__name__} {str(e)[:120]}"
+        return fallback
+    _news["cache"][key] = (time.time(), items)
+    _news["problem"] = ""
+    return items
 
 
 def collect(progress=lambda msg: None):
@@ -254,6 +286,7 @@ def collect(progress=lambda msg: None):
         "no_price": sorted(set(syms) - set(prices)),
         "no_news": sorted(s for s in syms if news.get(s) is None),
         "watch": watch,
+        "news_problem": news_problem(),
         "headlines": sorted((dict(n, symbol=s) for s in syms for n in (news.get(s) or [])),
                             key=lambda n: -n["ts"])[:800],
         "stocks": [{"symbol": s, "name": syms[s], **p} for s, p in prices.items()],
