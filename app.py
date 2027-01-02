@@ -26,7 +26,7 @@ def state(data):
 
 live = state(market.load_json(LIVE_SAVED))
 report = {"busy": False, "error": ""}
-mom = state(momentum.saved())
+mom = state(momentum.reshape(momentum.saved()))
 small = state(smallcap.saved())
 
 
@@ -56,12 +56,18 @@ def run_small():
 
 
 def run_momentum():
+    def show(d):
+        keep(mom, momentum.SAVED, momentum.reshape(d))
     try:
-        mom["data"] = momentum.collect(lambda m: mom.update(progress=m), mom["data"],
-                                       lambda d: keep(mom, momentum.SAVED, d))
+        while True:
+            used = momentum.lists()
+            show(momentum.collect(lambda m: mom.update(progress=m), mom["data"], show))
+            with lock:                    # lists edited while we were running? then go round again
+                if momentum.lists() == used:
+                    mom["busy"] = False
+                    return
     except Exception as e:
         mom["error"] = str(e)
-    finally:
         mom["busy"] = False
 
 
@@ -172,6 +178,23 @@ def momentum_data():
 
 @app.post("/api/momentum/refresh")
 def momentum_refresh():
+    start(mom, run_momentum)
+    return {"ok": True}
+
+
+@app.get("/api/stocks")
+def all_stocks():
+    return {s: market.aliases(s, n)[0] for s, n in momentum.stocks().items()}
+
+
+@app.post("/api/momentum/list")
+def momentum_list(bucket: str, symbol: str, action: str):
+    try:
+        with lock:
+            momentum.change_list(bucket, symbol, action)
+            mom["data"] = momentum.reshape(mom["data"])
+    except (ValueError, OSError) as e:
+        return {"ok": False, "error": str(e)}
     start(mom, run_momentum)
     return {"ok": True}
 

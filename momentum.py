@@ -26,6 +26,61 @@ def lists():
     return {k: list(dict.fromkeys(v)) for k, v in out.items()}
 
 
+def stocks():
+    """{symbol: company name} for every F&O stock, from the saved lot-size file."""
+    try:
+        return market.parse_lots((BASE / "fo_mktlots.csv").read_text(encoding="utf-8-sig"))
+    except OSError:
+        return {}
+
+
+def change_list(bucket, symbol, action):
+    """Adds or removes one stock and saves momentum.txt. A stock is kept in one list only."""
+    bucket, symbol = bucket.upper(), symbol.strip().upper()
+    current = lists()
+    if bucket not in current or action not in ("add", "remove"):
+        raise ValueError("Unknown list or action.")
+    if action == "add":
+        if symbol not in stocks():
+            raise ValueError(f"{symbol} is not in the F&O stock list.")
+        other = "DOWN" if bucket == "UP" else "UP"
+        if current[other] == [symbol]:
+            raise ValueError("A list cannot be left empty.")
+        current[other] = [s for s in current[other] if s != symbol]
+        if symbol not in current[bucket]:
+            current[bucket].append(symbol)
+    else:
+        if current[bucket] == [symbol]:
+            raise ValueError("A list cannot be left empty.")
+        current[bucket] = [s for s in current[bucket] if s != symbol]
+    tmp = LISTS.with_name(LISTS.name + ".tmp")
+    tmp.write_text("".join(f"{k}={','.join(v)}\n" for k, v in current.items()), encoding="utf-8")
+    tmp.replace(LISTS)
+
+
+def reshape(data):
+    """Fits a result to the lists as they are now. A newly added stock shows blank until fetched."""
+    if not data:
+        return data
+    buckets = lists()
+    old = {r["symbol"]: r for b in data["buckets"].values() for r in b["rows"]}
+    if all([r["symbol"] for r in data["buckets"].get(k, {}).get("rows", [])] == v for k, v in buckets.items()):
+        return data
+    company, sizes = stocks(), market.lot_sizes()
+    out = {**data, "version": time.time_ns(), "buckets": {}}
+    for name, members in buckets.items():
+        rows = []
+        for s in members:
+            lot, month = sizes.get(s, (None, None))
+            rows.append(old.get(s) or {"symbol": s, "name": market.aliases(s, company.get(s, s))[0], "lot": lot,
+                                       "lot_month": month, "value": None, "checked": False, "news_asof": None,
+                                       "tone": "neutral", "news": []})
+        out["buckets"][name] = {"rows": rows, **analyse(name, rows)}
+    out["daily"] = [{**d, **{key: average(r.get("daily", {}).get(d["date"]) for r in out["buckets"][k]["rows"])
+                             for k, key in (("UP", "up"), ("DOWN", "down"))}} for d in data["daily"]]
+    return out
+
+
 def average(values):
     values = [v for v in values if v is not None]
     return round(sum(values) / len(values), 2) if values else None
@@ -81,7 +136,8 @@ def collect(progress=lambda msg: None, previous=None, publish=lambda data: None)
     """previous: the last result, kept until newer figures arrive. publish: receives partial results."""
     buckets = lists()
     symbols = buckets["UP"] + buckets["DOWN"]
-    names = {s: market.aliases(s, s)[0] for s in symbols}
+    company = stocks()
+    names = {s: market.aliases(s, company.get(s, s))[0] for s in symbols}
     old = {r["symbol"]: r for b in (previous or {}).get("buckets", {}).values() for r in b["rows"]}
     extra = ("symbol", "name", "lot", "lot_month", "value", "checked", "news_asof", "tone", "news")
     prices = {}

@@ -23,6 +23,8 @@ iframe{width:100%;height:80vh;border:1px solid var(--line);border-radius:10px;ba
 .row{display:flex;justify-content:space-between;gap:8px;padding:2px 0}
 .idx th{font-weight:600;text-align:right;padding:3px 6px}.idx th:first-child{text-align:left}.idx td{padding:3px 6px;white-space:nowrap}
 .list{max-height:420px;overflow:auto}.list div{padding:4px 0;border-bottom:1px solid var(--line)}
+input#maddq{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--ink);max-width:100%}
+.idx button.del{border:0;background:none;padding:0 6px 0 0;color:var(--mute)}.idx button.del:hover{color:var(--down)}
 input#find{font:inherit;padding:6px 10px;width:280px;max-width:100%;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--ink)}
 .big{max-height:70vh;overflow:auto}.big th{position:sticky;top:0;background:var(--card);cursor:pointer;white-space:nowrap}
 .big td+td{text-align:right}#sfind,#sind{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--ink)}
@@ -77,6 +79,8 @@ input#find{font:inherit;padding:6px 10px;width:280px;max-width:100%;border:1px s
   </section>
   <section id="mom" hidden>
     <p><button id="mgo">Refresh now</button> <span id="mstatm" class="mute"></span></p>
+    <p><input id="maddq" list="fnolist" placeholder="Type a symbol or company name" size="32"><datalist id="fnolist"></datalist>
+      <button id="maddup">Add to Uptrend</button> <button id="madddown">Add to Downtrend</button> <span id="maddmsg" class="mute"></span></p>
     <div id="mombody"></div>
   </section>
   <section id="perf" hidden>
@@ -312,12 +316,16 @@ function drawMom(d){
     const rows = [...b.rows].sort((x,y) => (y.day ?? -1e9) - (x.day ?? -1e9));
     const avg = (p) => `<td>${pct(b.average[p])}${b.have[p] < b.count ? ` <span class="mute">(${b.have[p]})</span>` : ''}</td>`;
     return `<h2>${titles[k]}: returns</h2><div class="card"><table class="idx"><thead><tr>${mhead(k, [['symbol','Stock'],['price','Price'],['lot','Lot size'],['value','Contract value'],['day','Today'],['1W','1 week'],['1M','1 month'],['3M','3 months'],['6M','6 months'],['1Y','1 year'],['uptrend','Supertrend'],['tone','Headlines']])}</tr></thead><tbody>${
-      msorted(k, rows).map(r => `<tr><td title="${esc(r.name)}"><b>${esc(r.symbol)}</b></td><td>${num(r.price)}</td><td title="${esc(r.lot_month || '')}">${r.lot ? r.lot.toLocaleString('en-IN') : '<span class="mute">not in F&amp;O</span>'}</td><td>${r.value ? '₹' + (r.value / 1e5).toFixed(2) + ' L' : '–'}</td>${periods.map(p => `<td>${pct(r[p])}</td>`).join('')}<td>${r.uptrend == null ? '<span class="mute">n/a</span>' : `<span class="${r.uptrend?'up':'down'}">${r.uptrend?'Up':'Down'}</span>`}</td><td>${r.checked ? `<span title="checked ${esc(r.news_asof || '')}">${esc(r.tone)}</span>` : '<span class="warn">not checked yet</span>'}</td></tr>`).join('')}
+      msorted(k, rows).map(r => `<tr><td title="${esc(r.name)}"><button class="del" data-b="${k}" data-s="${esc(r.symbol)}" title="Remove from this list" aria-label="Remove ${esc(r.symbol)}">✕</button><b>${esc(r.symbol)}</b></td><td>${num(r.price)}</td><td title="${esc(r.lot_month || '')}">${r.lot ? r.lot.toLocaleString('en-IN') : '<span class="mute">not in F&amp;O</span>'}</td><td>${r.value ? '₹' + (r.value / 1e5).toFixed(2) + ' L' : '–'}</td>${periods.map(p => `<td>${pct(r[p])}</td>`).join('')}<td>${r.uptrend == null ? '<span class="mute">n/a</span>' : `<span class="${r.uptrend?'up':'down'}">${r.uptrend?'Up':'Down'}</span>`}</td><td>${r.checked ? `<span title="checked ${esc(r.news_asof || '')}">${esc(r.tone)}</span>` : '<span class="warn">not checked yet</span>'}</td></tr>`).join('')}
       <tr><td><b>Average</b></td><td></td><td></td><td></td>${periods.map(avg).join('')}<td></td><td></td></tr></tbody></table></div>
       <h2>${titles[k]}: news, last 4 days</h2><div class="card list">${rows.filter(r => r.news.length).map(r => r.news.map(n => `<div>${n.flag?'<span class="tag">alert</span>':''}<b>${esc(r.symbol)}</b> <a href="${esc(n.link)}" target="_blank" rel="noopener">${esc(n.title)}</a> <span class="mute">${esc(n.time)}</span></div>`).join('')).join('') || '<div class="mute">No headlines found.</div>'}
       <div class="mute">No headlines for: ${list(rows.filter(r => r.checked && !r.news.length).map(r => r.symbol))}</div></div>`;
   }).join('');
   $('mombody').innerHTML = `<div class="cards wide">${cards}</div>${daily}${stocks}`;
+  document.querySelectorAll('#mombody button.del').forEach(btn => btn.onclick = () => {
+    const {b, s} = btn.dataset;
+    if(confirm(`Remove ${s} from ${titles[b]}?`)) changeList(b, s, 'remove');
+  });
   document.querySelectorAll('#mombody button.sort').forEach(btn => btn.onclick = () => {
     const {t, k} = btn.dataset, first = textCols.includes(k) ? 1 : -1, s = msort[t];
     if(s?.k !== k) msort[t] = {k, dir: first};
@@ -347,7 +355,38 @@ async function loadMom(){
 }
 async function runMom(){ if((await fetch('/api/momentum/refresh', {method:'POST'})).ok) loadMom(); }
 $('mgo').onclick = runMom;
-const load = () => tab === 'mom' ? loadMom() : tab === 'top' ? loadTop() : tab === 'small' ? loadSmall() : tab === 'news' ? loadNews() : tab === 'indices' ? loadIndices() : tab === 'macro' ? loadMacro() : null;
+let fno = {};                                       // symbol -> company name
+async function loadStocks(){
+  if(Object.keys(fno).length) return;
+  try{
+    fno = await (await fetch('/api/stocks')).json();
+    $('fnolist').innerHTML = Object.entries(fno).sort().map(([s, n]) => `<option value="${esc(s)}">${esc(n)}</option>`).join('');
+  }catch(e){ /* tried again on the next visit to the tab */ }
+}
+function findStock(text){
+  const q = text.trim().toUpperCase().replace(/\s+/g, ' ');
+  if(!q) return null;
+  if(fno[q]) return q;
+  let hit = Object.keys(fno).filter(s => fno[s].toUpperCase() === q);
+  if(!hit.length) hit = Object.keys(fno).filter(s => `${s} ${fno[s]}`.toUpperCase().includes(q));
+  return hit.length === 1 ? hit[0] : null;           // only when there is no doubt
+}
+async function changeList(bucket, symbol, action){
+  try{
+    const res = await fetch('/api/momentum/list?' + new URLSearchParams({bucket, symbol, action}), {method:'POST'});
+    const x = res.ok ? await res.json() : {ok: false, error: 'Restart the app to use this.'};
+    $('maddmsg').textContent = x.ok ? `${symbol} ${action === 'add' ? 'added to' : 'removed from'} ${titles[bucket]}.` : x.error;
+    if(x.ok){ $('maddq').value = ''; loadMom(); }
+  }catch(e){ $('maddmsg').textContent = 'Cannot reach the app.'; }
+}
+function addStock(bucket){
+  const s = findStock($('maddq').value);
+  if(s) changeList(bucket, s, 'add');
+  else $('maddmsg').textContent = 'Pick one stock from the suggestions.';
+}
+$('maddup').onclick = () => addStock('UP');
+$('madddown').onclick = () => addStock('DOWN');
+const load = () => tab === 'mom' ? (loadStocks(), loadMom()) : tab === 'top' ? loadTop() : tab === 'small' ? loadSmall() : tab === 'news' ? loadNews() : tab === 'indices' ? loadIndices() : tab === 'macro' ? loadMacro() : null;
 
 $('refresh').onclick = () => { post('/api/refresh'); load(); };
 $('build').onclick = () => post('/api/report');
