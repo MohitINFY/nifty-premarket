@@ -7,6 +7,8 @@ from fastapi.responses import FileResponse, HTMLResponse
 
 import live as quotes
 import market
+import momentum
+import screen
 import smallcap
 
 BASE = Path(__file__).resolve().parent
@@ -15,6 +17,7 @@ app = FastAPI(title="Nifty F&O dashboard")
 lock = threading.Lock()
 live = {"busy": False, "progress": "", "error": "", "data": None}
 report = {"busy": False, "error": ""}
+mom = {"busy": False, "progress": "", "error": "", "data": momentum.saved()}
 small = {"busy": False, "progress": "", "error": "", "data": smallcap.saved()}
 
 
@@ -34,6 +37,15 @@ def run_small():
         small["error"] = str(e)
     finally:
         small["busy"] = False
+
+
+def run_momentum():
+    try:
+        mom["data"] = momentum.collect(lambda m: mom.update(progress=m))
+    except Exception as e:
+        mom["error"] = str(e)
+    finally:
+        mom["busy"] = False
 
 
 def run_report():
@@ -102,6 +114,22 @@ def smallcap_data():
 @app.post("/api/smallcap/refresh")
 def smallcap_refresh():
     start(small, run_small)
+    return {"ok": True}
+
+
+@app.get("/api/screen")
+def screen_data():
+    return screen.run(small["data"])
+
+
+@app.get("/api/momentum")
+def momentum_data():
+    return {**mom, "today": momentum.today()}
+
+
+@app.post("/api/momentum/refresh")
+def momentum_refresh():
+    start(mom, run_momentum)
     return {"ok": True}
 
 

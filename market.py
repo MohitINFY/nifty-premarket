@@ -22,7 +22,7 @@ NEWS_DAYS = 2     # how far back headlines are read
 
 # Headlines containing these are raised even if the price has not moved yet.
 RED_FLAGS = [
-    r"call(s|ed)? off", r"cessation of .{0,60}(joint venture|jv|agreement|arrangement|deal|pact)", r"scrap(s|ped)?", r"terminat\w+", r"cancel(s|led|ed)?", r"ends? .{0,30}(jv|joint venture|pact|deal|agreement)",
+    r"call(s|ed)? off", r"tariffs?", r"(anti[- ]dumping|safeguard|import|export) duty", r"cessation of .{0,60}(joint venture|jv|agreement|arrangement|deal|pact)", r"scrap(s|ped)?", r"terminat\w+", r"cancel(s|led|ed)?", r"ends? .{0,30}(jv|joint venture|pact|deal|agreement)",
     r"(jv|joint venture|deal|merger|acquisition).{0,30}(off|ends|fails|falls through|dropped)", r"pulls? out", r"withdraw(s|n)?",
     r"raids?", r"search(es)? operation", r"fraud", r"probe", r"sebi (order|bars|ban)", r"show[- ]cause", r"tax (demand|notice)",
     r"penalty", r"resign(s|ed|ation)", r"downgrad\w+", r"default", r"usfda", r"warning letter", r"block deal",
@@ -87,6 +87,34 @@ def months_back(day, n):
     return day.replace(year=y, month=m + 1, day=min(day.day, calendar.monthrange(y, m + 1)[1]))
 
 
+def supertrend(bars, period=10, factor=3.0):
+    """bars = [(high, low, close), ...], oldest first. Returns (is_uptrend, line) or None."""
+    if len(bars) < period * 5:          # too little history for a stable average range
+        return None
+    ranges, atr, upper, lower, up, prev = [], None, None, None, True, None
+    for high, low, close in bars:
+        tr = high - low if prev is None else max(high - low, abs(high - prev), abs(low - prev))
+        if atr is None:
+            ranges.append(tr)
+            if len(ranges) == period:
+                atr = sum(ranges) / period
+        else:
+            atr = (atr * (period - 1) + tr) / period
+        if atr is not None:
+            mid = (high + low) / 2
+            new_up, new_low = mid + factor * atr, mid - factor * atr
+            if upper is None:
+                upper, lower = new_up, new_low
+                up = close >= mid
+            else:
+                # bands only tighten, unless the previous close broke through them
+                upper = new_up if new_up < upper or prev > upper else upper
+                lower = new_low if new_low > lower or prev < lower else lower
+                up = close >= lower if up else close > upper
+        prev = close
+    return up, round(lower if up else upper, 2)
+
+
 def summarise(chart):
     """One Yahoo chart result -> price, today's change and period returns."""
     meta = chart["meta"]
@@ -106,6 +134,15 @@ def summarise(chart):
     for key, target in targets.items():
         base = [b for b in bars if b[0] <= target]   # last close on or before that date
         res[key] = round((price / base[-1][2] - 1) * 100, 2) if base else None
+    series = [(b[0], b[2]) for b in bars]
+    if series and series[-1][0] == day:
+        series[-1] = (day, price)
+    res["daily"] = {series[i][0].isoformat(): round((series[i][1] / series[i - 1][1] - 1) * 100, 2)
+                    for i in range(max(1, len(series) - 10), len(series))}      # last 10 sessions
+    quote_ = chart["indicators"]["quote"][0]
+    daily = [b for b in zip(quote_.get("high") or [], quote_.get("low") or [], close) if all(b)]
+    trend = supertrend(daily)
+    res["uptrend"], res["st"] = trend if trend else (None, None)
     return res
 
 
@@ -152,7 +189,7 @@ def mentions(headline, symbol, name):
     return bool(re.search(pattern, headline.replace("\u2019", "'"), re.I))
 
 
-def parse_news(xml_text, symbol, name, now=None):
+def parse_news(xml_text, symbol, name, now=None, days=NEWS_DAYS):
     now = now or datetime.now(timezone.utc)
     items = []
     for it in ET.fromstring(xml_text).iter("item"):
@@ -161,7 +198,7 @@ def parse_news(xml_text, symbol, name, now=None):
             when = parsedate_to_datetime(it.findtext("pubDate", ""))
         except (TypeError, ValueError):
             continue
-        if now - when > timedelta(days=NEWS_DAYS) or not link.startswith(("http://", "https://")):
+        if now - when > timedelta(days=days) or not link.startswith(("http://", "https://")):
             continue
         if not mentions(title.rsplit(" - ", 1)[0], symbol, name):
             continue
@@ -170,14 +207,14 @@ def parse_news(xml_text, symbol, name, now=None):
     return sorted(items, key=lambda x: -x["ts"])
 
 
-def fetch_news(symbol, name):
+def fetch_news(symbol, name, days=NEWS_DAYS):
     """List of headlines, or None if the news could not be checked."""
     names = " OR ".join(f'"{a}"' for a in aliases(symbol, name))
-    q = quote(f"({names}) (share OR shares OR stock) when:{NEWS_DAYS}d")
+    q = quote(f"({names}) (share OR shares OR stock) when:{days}d")
     try:
         r = requests.get(NEWS_URL.format(q), headers=UA, timeout=15)
         r.raise_for_status()
-        return parse_news(r.content, symbol, name)
+        return parse_news(r.content, symbol, name, days=days)
     except Exception:
         return None
 

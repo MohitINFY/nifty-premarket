@@ -76,7 +76,7 @@ def _macro():
             chg = (last - prev) * 100 if mode == "yield" else pm.pct(last, prev)
             week = bars[-6][1] if len(bars) >= 6 else None
             wk = None if week is None else (last - week) * 100 if mode == "yield" else pm.pct(last, week)
-            return {"label": label, "group": group, "last": last, "chg": chg, "week": wk,
+            return {"key": key, "label": label, "group": group, "last": last, "chg": chg, "week": wk,
                     "unit": "bp" if mode == "yield" else "%", "asof": str(bars[-1][2])}
         except Exception:
             return {"label": label, "group": group, "last": None}
@@ -88,8 +88,28 @@ def _macro():
     return rows
 
 
+# A daily move of at least this % raises the banner.
+SHOCK = {"copper": 3.0, "alum": 3.0, "steel": 3.0, "brent": 3.0, "gold": 2.0, "silver": 3.0, "natgas": 5.0}
+
+
+def shocks(rows):
+    """Large commodity moves, with the stocks linked to each in premarket.SENSITIVITY."""
+    out = []
+    for r in rows or []:
+        limit = SHOCK.get(r.get("key"))
+        if not limit or r.get("last") is None or abs(r["chg"]) < limit:
+            continue
+        sign = 1 if r["chg"] > 0 else -1
+        linked = {s: w[r["key"]] * sign for s, w in pm.SENSITIVITY.items() if r["key"] in w}
+        out.append({"label": r["label"], "chg": r["chg"], "asof": r.get("asof", ""),
+                    "gain": sorted(s for s, v in linked.items() if v > 0),
+                    "hurt": sorted(s for s, v in linked.items() if v < 0)})
+    return out
+
+
 def macro():
-    return _cached("macro", 45, _macro)
+    res = _cached("macro", 45, _macro)
+    return {**res, "shocks": shocks(res["data"])}
 
 
 def _filings():

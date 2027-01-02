@@ -1,0 +1,5 @@
+__pycache__/
+fundamentals.csv
+smallcap_perf.json
+momentum_latest.json
+momentum_history/

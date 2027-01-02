@@ -44,6 +44,6 @@ SHREECEM=Shree Cement;TCS=TCS|Tata Consultancy;VMM=Vishal Mega Mart;FEDERALBNK=F
 JUBLFOOD=Jubilant FoodWorks;LICHSGFIN=LIC Housing;M&M=Mahindra & Mahindra|M&M;OIL=Oil India;SIEMENS=Siemens
 PETRONET=Petronet LNG;TMPV=Tata Motors;MFSL=Max Financial;SAGILITY=Sagility;OFSS=Oracle Financial|OFSS;IDEA=Vodafone Idea
 YESBANK=Yes Bank;CUPID=Cupid;GROWW=Groww|Billionbrains;HBLENGINE=HBL Engineering;LENSKART=Lenskart;LLOYDSME=Lloyds Metals
-TDPOWERSYS=TD Power;WOCKPHARMA=Wockhardt
+MEESHO=Meesho;TDPOWERSYS=TD Power;WOCKPHARMA=Wockhardt
 """
 NAMES = {s: v.split("|") for s, v in (x.split("=", 1) for x in _TEXT.replace("\n", ";").split(";") if x)}

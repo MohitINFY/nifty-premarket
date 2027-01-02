@@ -26,6 +26,10 @@ iframe{width:100%;height:80vh;border:1px solid var(--line);border-radius:10px;ba
 input#find{font:inherit;padding:6px 10px;width:280px;max-width:100%;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--ink)}
 .big{max-height:70vh;overflow:auto}.big th{position:sticky;top:0;background:var(--card);cursor:pointer;white-space:nowrap}
 .big td+td{text-align:right}#sfind,#sind{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--ink)}
+.idx button.sort{border:0;background:none;padding:0;font-weight:600;white-space:nowrap}
+.shock{border-color:var(--down);border-width:2px}
+.cards.wide{grid-template-columns:repeat(auto-fit,minmax(420px,1fr))}
+@media(max-width:600px){.cards.wide{grid-template-columns:1fr}}
 [hidden]{display:none}
 </style></head><body>
 <header>
@@ -37,10 +41,13 @@ input#find{font:inherit;padding:6px 10px;width:280px;max-width:100%;border:1px s
   <button class="tab" data-tab="news">News</button>
   <button class="tab" data-tab="perf">F&amp;O performance</button>
   <button class="tab" data-tab="small">Smallcap 500</button>
+  <button class="tab" data-tab="top">Smallcap Top 50</button>
+  <button class="tab" data-tab="mom">Uptrend &amp; downtrend momentum</button>
   <label class="mute"><input type="checkbox" id="auto"> auto every 5 min</label>
   <button class="main" id="refresh">Refresh</button>
 </header>
 <main>
+  <div id="shock"></div>
   <div id="status" class="mute"></div>
   <section id="pm">
     <h2>Original pre-market report <button id="build">Rebuild report</button> <span id="rstat" class="mute"></span></h2>
@@ -63,6 +70,14 @@ input#find{font:inherit;padding:6px 10px;width:280px;max-width:100%;border:1px s
     <div id="sstat" class="mute">Loading…</div>
     <p class="mute">Click a column to sort; click again to reverse. 3Y and 5Y are total change, not per year. n/a means not enough price history.</p>
     <div class="card big"><table class="idx" id="stable"></table></div>
+  </section>
+  <section id="top" hidden>
+    <p class="mute">Daily Supertrend (10,3) up, 1-year return above 10%, sales and net profit growth at least 12%, promoter pledge below 10%. Ranked by 1-year return.</p>
+    <div id="tstat"></div><div class="card big"><table class="idx" id="ttable"></table></div>
+  </section>
+  <section id="mom" hidden>
+    <p><button id="mgo">Run today's analysis</button> <span id="mstatm" class="mute"></span></p>
+    <div id="mombody"></div>
   </section>
   <section id="perf" hidden>
     <p class="mute">Price change from the last close on or before the start of each period to the latest price.</p>
@@ -130,14 +145,45 @@ const num = v => v == null ? '–' : v.toLocaleString('en-IN', {maximumFractionD
 const note = x => `Updated ${esc(x.updated || 'never')}` + (x.error ? ` <div class="warn">Could not refresh: ${esc(x.error)}${x.data ? ' Showing older data.' : ''}</div>` : '');
 let tab = 'pm';
 
+// Indices table: click a heading to sort high to low, again for low to high, again for NSE's order.
+const icols = [['name','Index'],['last','Last'],['day','Today'],['1W','1 week'],['1M','1 month'],['1Y','1 year'],['gap','Below 52w high'],['adv','Up / down']];
+let idata = null, ikey = null, idir = -1;
+const ival = (r, k) => {
+  if(k === 'name') return r.name;
+  if(k === 'gap') return r.high ? (r.last / r.high - 1) * 100 : null;
+  if(k === 'adv'){ const up = parseFloat(r.adv), down = parseFloat(r.dec); return up + down > 0 ? up / (up + down) : null; }
+  return r[k] ?? null;
+};
+function sortIdx(rows){
+  if(!ikey) return rows;
+  return [...rows].sort((a, b) => {
+    const x = ival(a, ikey), y = ival(b, ikey);
+    if(x == null) return y == null ? 0 : 1;      // blanks always go last
+    if(y == null) return -1;
+    return (ikey === 'name' ? x.localeCompare(y) : x - y) * idir;
+  });
+}
+function drawIndices(){
+  if(!idata) return;
+  const head = icols.map(([k, label]) => `<th><button class="sort" data-k="${k}">${label} ${k !== ikey ? '↕' : idir > 0 ? '▲' : '▼'}</button></th>`).join('');
+  $('ibody').innerHTML = Object.entries(idata).filter(([,rows]) => rows.length).map(([title, rows]) =>
+    `<h2>${esc(title)}</h2><div class="card"><table class="idx"><thead><tr>${head}</tr></thead><tbody>${
+    sortIdx(rows).map(r => `<tr><td>${esc(r.name)}</td><td>${num(r.last)}</td><td>${pct(r.day)}</td><td>${pct(r['1W'])}</td><td>${pct(r['1M'])}</td><td>${pct(r['1Y'])}</td><td>${r.high ? pct(ival(r, 'gap')) : '–'}</td><td>${esc(r.adv ?? '–')} / ${esc(r.dec ?? '–')}</td></tr>`).join('')}</tbody></table></div>`).join('');
+  document.querySelectorAll('#ibody button.sort').forEach(btn => btn.onclick = () => {
+    const k = btn.dataset.k, first = k === 'name' ? 1 : -1;
+    if(k !== ikey){ ikey = k; idir = first; }
+    else if(idir === first) idir = -first;
+    else ikey = null;
+    drawIndices();
+  });
+}
 async function loadIndices(){
   try{
     const x = await (await fetch('/api/indices')).json();
     $('istat').innerHTML = note(x);
     if(!x.data) return;
-    $('ibody').innerHTML = Object.entries(x.data).filter(([,rows]) => rows.length).map(([title, rows]) =>
-      `<h2>${esc(title)}</h2><div class="card"><table class="idx"><thead><tr><th>Index</th><th>Last</th><th>Today</th><th>1 week</th><th>1 month</th><th>1 year</th><th>Below 52w high</th><th>Up / down</th></tr></thead><tbody>${
-      rows.map(r => `<tr><td>${esc(r.name)}</td><td>${num(r.last)}</td><td>${pct(r.day)}</td><td>${pct(r['1W'])}</td><td>${pct(r['1M'])}</td><td>${pct(r['1Y'])}</td><td>${r.high ? pct((r.last/r.high-1)*100) : '–'}</td><td>${esc(r.adv ?? '–')} / ${esc(r.dec ?? '–')}</td></tr>`).join('')}</tbody></table></div>`).join('');
+    idata = x.data;
+    drawIndices();
   }catch(e){ $('istat').innerHTML = '<span class="warn">Cannot reach the app.</span>'; }
 }
 async function loadMacro(){
@@ -204,7 +250,69 @@ async function loadSmall(){
 async function refreshSmall(){ await fetch('/api/smallcap/refresh', {method:'POST'}); loadSmall(); }
 $('sfind').oninput = $('sind').onchange = drawSmall;
 $('sgo').onclick = refreshSmall;
-const load = () => tab === 'small' ? loadSmall() : tab === 'news' ? loadNews() : tab === 'indices' ? loadIndices() : tab === 'macro' ? loadMacro() : null;
+async function loadTop(){
+  try{
+    const x = await (await fetch('/api/screen')).json();
+    $('tstat').innerHTML = (x.error ? `<div class="warn">${esc(x.error)}</div>` : '') +
+      `<p class="mute">${esc(x.note)}<br>${x.steps.map(([l,n]) => `${esc(l)}: <b>${n}</b>`).join(' → ')}</p>`;
+    const head = ['#','Stock','Industry','Price','Supertrend','1 month','3 months','1 year','Sales growth','Profit growth','Pledge'];
+    $('ttable').innerHTML = x.rows.length ? `<thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${
+      x.rows.map((s,i) => `<tr><td>${i+1}</td><td title="${esc(s.name)}"><b>${esc(s.symbol)}</b></td><td>${esc(s.industry)}</td><td>${num(s.price)}</td><td>${num(s.st)}</td><td>${pct(s['1M'])}</td><td>${pct(s['3M'])}</td><td>${pct(s['1Y'])}</td><td>${pct(s.sales)}</td><td>${pct(s.profit)}</td><td>${s.pledge.toFixed(2)}%</td></tr>`).join('')}</tbody>`
+      : (x.error ? '' : '<tbody><tr><td>No stock passes all the rules.</td></tr></tbody>');
+  }catch(e){ $('tstat').innerHTML = '<span class="warn">Cannot reach the app.</span>'; }
+}
+async function loadShocks(){
+  try{
+    const x = await (await fetch('/api/macro')).json();
+    $('shock').innerHTML = (x.shocks || []).map(s => `<div class="card shock"><b>${esc(s.label)} ${pct(s.chg)}</b> <span class="mute">on ${esc(s.asof)}</span>
+      ${s.gain.length ? `<div>May gain: ${esc(s.gain.join(', '))}</div>` : ''}${s.hurt.length ? `<div>May be hurt: ${esc(s.hurt.join(', '))}</div>` : ''}</div>`).join('');
+  }catch(e){ /* the tabs report connection problems */ }
+}
+loadShocks();
+setInterval(() => !document.hidden && loadShocks(), 60000);
+$('refresh').addEventListener('click', loadShocks);
+const titles = {UP: 'Uptrend stocks', DOWN: 'Downtrend stocks'};
+const list = a => a.length ? esc(a.join(', ')) : 'none';
+let mshown = null, mtimer;
+function drawMom(d){
+  const moves = a => a.map(([s,v]) => `${esc(s)} ${pct(v)}`).join(', ') || 'none';
+  const cards = Object.entries(d.buckets).map(([k,b]) => `<div class="card"><h3>${titles[k]} (${b.count})</h3>
+    <div>Average: today ${pct(b.average.day)}, 1 week ${pct(b.average['1W'])}, 1 month ${pct(b.average['1M'])}</div>
+    <div>Latest session: ${b.rose} rose, ${b.fell} fell</div>
+    <div>Highest: ${moves(b.best)}</div><div>Lowest: ${moves(b.worst)}</div>
+    <div class="${b.turned.length?'warn':''}">Supertrend now ${k==='UP'?'down':'up'}, review: ${list(b.turned)}</div>
+    <div>Positive headlines: ${list(b.good_news)}</div><div>Negative headlines: ${list(b.bad_news)}</div></div>`).join('');
+  const daily = `<h2>Daily average return, last 10 sessions</h2><div class="card"><table class="idx"><thead><tr><th>Date</th><th>Uptrend</th><th>Downtrend</th><th>Nifty 50</th><th>Up minus down</th></tr></thead><tbody>${
+    d.daily.map(r => `<tr><td>${esc(r.date)}</td><td>${pct(r.up)}</td><td>${pct(r.down)}</td><td>${pct(r.nifty)}</td><td>${r.up==null||r.down==null?'–':pct(r.up-r.down)}</td></tr>`).join('')}</tbody></table></div>`;
+  const periods = ['day','1W','1M','3M','6M','1Y'];
+  const stocks = Object.entries(d.buckets).map(([k,b]) => {
+    const rows = [...b.rows].sort((x,y) => (y.day ?? -1e9) - (x.day ?? -1e9));
+    const avg = (p) => `<td>${pct(b.average[p])}${b.have[p] < b.count ? ` <span class="mute">(${b.have[p]})</span>` : ''}</td>`;
+    return `<h2>${titles[k]}: returns</h2><div class="card"><table class="idx"><thead><tr><th>Stock</th><th>Price</th><th>Today</th><th>1 week</th><th>1 month</th><th>3 months</th><th>6 months</th><th>1 year</th><th>Supertrend</th><th>Headlines</th></tr></thead><tbody>${
+      rows.map(r => `<tr><td title="${esc(r.name)}"><b>${esc(r.symbol)}</b></td><td>${num(r.price)}</td>${periods.map(p => `<td>${pct(r[p])}</td>`).join('')}<td>${r.uptrend == null ? '<span class="mute">n/a</span>' : `<span class="${r.uptrend?'up':'down'}">${r.uptrend?'Up':'Down'}</span>`}</td><td>${r.checked ? esc(r.tone) : '<span class="warn">not checked</span>'}</td></tr>`).join('')}
+      <tr><td><b>Average</b></td><td></td>${periods.map(avg).join('')}<td></td><td></td></tr></tbody></table></div>
+      <h2>${titles[k]}: news, last 4 days</h2><div class="card list">${rows.filter(r => r.news.length).map(r => r.news.map(n => `<div>${n.flag?'<span class="tag">alert</span>':''}<b>${esc(r.symbol)}</b> <a href="${esc(n.link)}" target="_blank" rel="noopener">${esc(n.title)}</a> <span class="mute">${esc(n.time)}</span></div>`).join('')).join('') || '<div class="mute">No headlines found.</div>'}
+      <div class="mute">No headlines for: ${list(rows.filter(r => r.checked && !r.news.length).map(r => r.symbol))}</div></div>`;
+  }).join('');
+  $('mombody').innerHTML = `<div class="cards wide">${cards}</div>${daily}${stocks}`;
+}
+async function loadMom(){
+  clearTimeout(mtimer);
+  try{
+    const x = await (await fetch('/api/momentum')).json();
+    const d = x.data;
+    let msg = x.busy ? `Running… ${esc(x.progress)}` : d ? `Run ${esc(d.run)} · latest prices ${esc(d.price_date)}` : 'Not run yet.';
+    if(x.error) msg += ` <span class="warn">${esc(x.error)}</span>`;
+    $('mstatm').innerHTML = msg;
+    $('mgo').disabled = x.busy;
+    if(d && d.run !== mshown){ drawMom(d); mshown = d.run; }
+    if(x.busy) mtimer = setTimeout(loadMom, 1500);
+    else if(!x.error && (!d || d.run_date !== x.today)) await runMom();     // first visit of the day
+  }catch(e){ $('mstatm').innerHTML = '<span class="warn">Cannot reach the app.</span>'; }
+}
+async function runMom(){ await fetch('/api/momentum/refresh', {method:'POST'}); loadMom(); }
+$('mgo').onclick = runMom;
+const load = () => tab === 'mom' ? loadMom() : tab === 'top' ? loadTop() : tab === 'small' ? loadSmall() : tab === 'news' ? loadNews() : tab === 'indices' ? loadIndices() : tab === 'macro' ? loadMacro() : null;
 
 $('refresh').onclick = () => { post('/api/refresh'); load(); };
 $('build').onclick = () => post('/api/report');

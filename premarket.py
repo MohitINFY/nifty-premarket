@@ -41,6 +41,7 @@ GLOBAL = [
     ("silver", "Silver", "SI=F", "Metals", "since"),
     ("copper", "Copper", "HG=F", "Metals", "since"),
     ("alum", "Aluminium", "ALI=F", "Metals", "since"),
+    ("steel", "Steel (US hot-rolled coil)", "HRC=F", "Metals", "daily"),
     ("natgas", "Natural gas", "NG=F", "Other commodities", "since"),
     ("spx", "S&P 500", "^GSPC", "US indices", "daily"),
     ("ndx", "Nasdaq", "^IXIC", "US indices", "daily"),
@@ -60,7 +61,7 @@ GLOBAL = [
 ADRS = {"INFY": "INFY", "WIPRO": "WIT", "HDFCBANK": "HDB", "ICICIBANK": "IBN", "DRREDDY": "RDY"}
 
 # A move of this size counts as one full unit of signal.
-TYPICAL = {"brent": 1.5, "gold": 1.0, "silver": 2.0, "copper": 1.2, "alum": 1.2,
+TYPICAL = {"brent": 1.5, "gold": 1.0, "silver": 2.0, "copper": 1.2, "alum": 1.2, "steel": 1.5, "natgas": 3.0,
            "ndx": 1.2, "usdinr": 0.4, "us10y": 6.0}
 
 # +w: stock tends to benefit when the factor RISES, -w: tends to suffer. Edit freely.
@@ -73,8 +74,14 @@ _link("brent", -1.5, "BPCL HINDPETRO IOC INDIGO")
 _link("brent", -0.8, "ASIANPAINT PIDILITIND")
 _link("copper", 1.2, "HINDCOPPER HINDALCO VEDL")
 _link("alum", 1.0, "HINDALCO NATIONALUM VEDL")
-_link("copper", 0.6, "TATASTEEL JSWSTEEL SAIL JINDALSTEL NMDC")
+_link("steel", 1.0, "TATASTEEL JSWSTEEL SAIL JINDALSTEL")
+_link("steel", 0.6, "NMDC")
+_link("copper", 1.0, "POLYCAB KEI HAVELLS")      # cable makers: selling prices and stock values rise
+_link("copper", -0.8, "VOLTAS")                  # copper is an input cost
 _link("silver", 1.2, "HINDZINC")
+_link("natgas", 0.5, "ONGC OIL GAIL")            # producers and traders
+_link("natgas", -1.0, "IGL MGL GUJGASLTD")       # city gas: gas is their main cost
+_link("natgas", -0.5, "PETRONET")                # costlier LNG can cut import volumes
 _link("gold", 0.8, "MUTHOOTFIN MANAPPURAM")
 _link("ndx", 1.0, "INFY TCS HCLTECH WIPRO TECHM LTM LTIM MPHASIS PERSISTENT COFORGE")
 _link("usdinr", 0.5, "INFY TCS HCLTECH WIPRO TECHM SUNPHARMA DRREDDY CIPLA DIVISLAB")
