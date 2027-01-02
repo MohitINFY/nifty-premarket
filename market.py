@@ -1,5 +1,5 @@
 """Live data for the dashboard: F&O stock list, prices (Yahoo Finance), news (Google News RSS)."""
-import calendar, csv, io, re, threading, time, xml.etree.ElementTree as ET
+import calendar, csv, io, json, re, threading, time, xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -80,6 +80,52 @@ def universe():
         if cache.exists():
             return parse_lots(cache.read_text(encoding="utf-8")), "NSE stock list not reachable; using the last saved copy."
         return dict(FALLBACK), f"NSE stock list not reachable ({type(e).__name__}); only {len(FALLBACK)} large stocks are covered."
+
+
+def save_json(path, data):
+    """Write in one step, so a half-written file is never read."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    tmp.replace(path)
+
+
+def load_json(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def parse_sizes(text, today):
+    """{symbol: (lot size, contract month)} for the first month that is not already over."""
+    out, months = {}, []
+    for row in csv.reader(io.StringIO(text)):
+        cells = [c.strip() for c in row]
+        if len(cells) < 3:
+            continue
+        if cells[1].upper() in ("SYMBOL",):
+            months = []
+            for i, c in enumerate(cells[2:], 2):
+                try:
+                    d = datetime.strptime(c.title(), "%b-%y")
+                except ValueError:
+                    continue
+                if (d.year, d.month) >= (today.year, today.month):
+                    months.append((d, i))
+            continue
+        for d, i in sorted(months):
+            if i < len(cells) and cells[i].isdigit():
+                out[cells[1].upper()] = (int(cells[i]), d.strftime("%b %Y"))
+                break
+    return out
+
+
+def lot_sizes():
+    """From the lot-size file that universe() keeps up to date."""
+    try:
+        return parse_sizes((BASE / "fo_mktlots.csv").read_text(encoding="utf-8-sig"), datetime.now(IST).date())
+    except OSError:
+        return {}
 
 
 def months_back(day, n):
@@ -208,7 +254,7 @@ def parse_news(xml_text, symbol, name, now=None, days=NEWS_DAYS):
 
 
 NEWS_GAP = 0.7          # seconds between news requests, so Google is not flooded
-NEWS_KEEP = 20 * 60     # reuse an answer for this long
+NEWS_KEEP = 30 * 60     # reuse an answer for this long
 NEWS_PAUSE = 10 * 60    # stop asking for this long after Google refuses
 _news = {"cache": {}, "next": 0.0, "blocked": 0.0, "problem": ""}
 _news_lock = threading.Lock()
@@ -216,6 +262,12 @@ _news_lock = threading.Lock()
 
 def news_problem():
     return _news["problem"]
+
+
+def news_time(symbol, days=NEWS_DAYS):
+    """When this stock's headlines were last received, or None."""
+    old = _news["cache"].get((symbol, days))
+    return datetime.fromtimestamp(old[0], IST).strftime("%d %b %H:%M") if old else None
 
 
 def fetch_news(symbol, name, days=NEWS_DAYS):
@@ -251,9 +303,10 @@ def fetch_news(symbol, name, days=NEWS_DAYS):
     return items
 
 
-def collect(progress=lambda msg: None):
+def collect(progress=lambda msg: None, previous=None, publish=lambda data: None):
+    """previous: the last result, shown until newer figures arrive. publish: receives partial results."""
     syms, warning = universe()
-    prices, news = {}, {}
+    prices = {}
     with ThreadPoolExecutor(8) as pool:
         for i, (s, p) in enumerate(zip(syms, pool.map(fetch_price, syms)), 1):
             if p:
@@ -261,11 +314,29 @@ def collect(progress=lambda msg: None):
             progress(f"Prices {i}/{len(syms)}")
     if not prices:
         raise RuntimeError("No prices received from Yahoo Finance. Check your internet connection and try again.")
+
+    news = {}                                   # start from the headlines we already have
+    if previous:
+        missed = set(previous.get("no_news", []))
+        news = {s["symbol"]: [] for s in previous["stocks"] if s["symbol"] not in missed}
+        for n in previous.get("headlines", []):
+            news.setdefault(n["symbol"], []).append({k: v for k, v in n.items() if k != "symbol"})
+        for s in previous["stocks"]:            # a price that failed this time keeps its last value
+            if s["symbol"] in syms and s["symbol"] not in prices:
+                prices[s["symbol"]] = {k: v for k, v in s.items() if k not in ("symbol", "name")}
+    publish(build(syms, warning, prices, news))
+
     with ThreadPoolExecutor(4) as pool:
         for i, (s, n) in enumerate(zip(syms, pool.map(lambda s: fetch_news(s, syms[s]), syms)), 1):
-            news[s] = n
+            if n is not None:                   # otherwise keep the older headlines
+                news[s] = n
             progress(f"News {i}/{len(syms)}")
+            if i % 25 == 0:
+                publish(build(syms, warning, prices, news))
+    return build(syms, warning, prices, news)
 
+
+def build(syms, warning, prices, news):
     watch = []
     for s, name in syms.items():
         move = (prices.get(s) or {}).get("day")
@@ -280,7 +351,7 @@ def collect(progress=lambda msg: None):
     watch.sort(key=lambda w: (not w["big"], -abs(w["day"] or 0) if w["big"] else -max(n["ts"] for n in w["news"])))
 
     return {
-        "updated": datetime.now(IST).strftime("%d %b %Y %H:%M:%S IST"),
+        "updated": datetime.now(IST).strftime("%d %b %Y %H:%M:%S IST"), "ts": time.time(),
         "price_date": max(p["date"] for p in prices.values()),
         "warning": warning, "total": len(syms), "big_move": BIG_MOVE,
         "no_price": sorted(set(syms) - set(prices)),

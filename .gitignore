@@ -3,3 +3,6 @@ fundamentals.csv
 smallcap_perf.json
 momentum_latest.json
 momentum_history/
+live_latest.json
+quotes_cache.json
+*.tmp

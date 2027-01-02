@@ -1,5 +1,6 @@
 """Uptrend and downtrend momentum buckets: returns, trend check and news. Lists are in momentum.txt."""
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -50,34 +51,21 @@ def analyse(name, rows):
             "good_news": [r["symbol"] for r in rows if r["tone"] == "positive"]}
 
 
-def collect(progress=lambda msg: None):
-    buckets = lists()
-    symbols = buckets["UP"] + buckets["DOWN"]
-    names = {s: market.aliases(s, s)[0] for s in symbols}
-    with ThreadPoolExecutor(6) as pool:
-        prices = {}
-        for i, (s, p) in enumerate(zip(symbols, pool.map(market.fetch_price, symbols)), 1):
-            prices[s] = p
-            progress(f"Prices {i}/{len(symbols)}")
-    if not any(prices.values()):
-        raise RuntimeError("No prices received from Yahoo Finance. Check your internet connection.")
-    with ThreadPoolExecutor(4) as pool:
-        news = {}
-        for i, (s, n) in enumerate(zip(symbols, pool.map(lambda s: market.fetch_news(s, names[s], NEWS_DAYS), symbols)), 1):
-            news[s] = n
-            progress(f"News {i}/{len(symbols)}")
-    nifty = market.fetch_price("NIFTY", NIFTY)
-
-    res = {"run": datetime.now(market.IST).strftime("%d %b %Y %H:%M IST"),
-           "run_date": datetime.now(market.IST).date().isoformat(),
+def build(buckets, names, sizes, prices, news, nifty):
+    res = {"run": datetime.now(market.IST).strftime("%d %b %Y %H:%M IST"), "ts": time.time(), "version": time.time_ns(),
            "price_date": max(p["date"] for p in prices.values() if p),
            "nifty": nifty, "news_problem": market.news_problem(), "buckets": {}}
     for name, members in buckets.items():
         rows = []
         for s in members:
-            items = news[s] or []
-            rows.append({"symbol": s, "name": names[s], **(prices[s] or {}), "checked": news[s] is not None,
-                         "tone": tone(items), "news": sorted(items, key=lambda n: (not n["flag"], -n["ts"]))[:5]})
+            got = news.get(s)
+            items = got["items"] if got else []
+            lot, month = sizes.get(s, (None, None))
+            price = prices.get(s) or {}
+            rows.append({"symbol": s, "name": names[s], **price, "lot": lot, "lot_month": month,
+                         "value": round(lot * price["price"]) if lot and price.get("price") else None,
+                         "checked": got is not None, "news_asof": got and got["asof"], "tone": tone(items),
+                         "news": sorted(items, key=lambda n: (not n["flag"], -n["ts"]))[:5]})
         res["buckets"][name] = {"rows": rows, **analyse(name, rows)}
 
     # Average daily return of each bucket over the last 10 sessions, beside Nifty 50.
@@ -86,22 +74,52 @@ def collect(progress=lambda msg: None):
                      "up": average(r.get("daily", {}).get(d) for r in res["buckets"]["UP"]["rows"]),
                      "down": average(r.get("daily", {}).get(d) for r in res["buckets"]["DOWN"]["rows"]),
                      "nifty": (nifty or {}).get("daily", {}).get(d)} for d in reversed(dates)]
-    text = json.dumps(res)
-    SAVED.write_text(text, encoding="utf-8")
+    return res
+
+
+def collect(progress=lambda msg: None, previous=None, publish=lambda data: None):
+    """previous: the last result, kept until newer figures arrive. publish: receives partial results."""
+    buckets = lists()
+    symbols = buckets["UP"] + buckets["DOWN"]
+    names = {s: market.aliases(s, s)[0] for s in symbols}
+    old = {r["symbol"]: r for b in (previous or {}).get("buckets", {}).values() for r in b["rows"]}
+    extra = ("symbol", "name", "lot", "lot_month", "value", "checked", "news_asof", "tone", "news")
+    prices = {}
+    with ThreadPoolExecutor(6) as pool:
+        for i, (s, p) in enumerate(zip(symbols, pool.map(market.fetch_price, symbols)), 1):
+            prices[s] = p
+            progress(f"Prices {i}/{len(symbols)}")
+    if not any(prices.values()):
+        raise RuntimeError("No prices received from Yahoo Finance. Check your internet connection.")
+    for s in symbols:                   # a price that failed this time keeps its last value
+        if not prices[s] and old.get(s, {}).get("price") is not None:
+            prices[s] = {k: v for k, v in old[s].items() if k not in extra}
+    market.universe()                   # refreshes the saved lot-size file when possible
+    sizes = market.lot_sizes()
+    nifty = market.fetch_price("NIFTY", NIFTY) or (previous or {}).get("nifty")
+    news = {s: {"items": r["news"], "asof": r.get("news_asof") or previous["run"]}
+            for s, r in old.items() if r.get("checked")}
+    publish(build(buckets, names, sizes, prices, news, nifty))
+
+    with ThreadPoolExecutor(4) as pool:
+        found = pool.map(lambda s: market.fetch_news(s, names[s], NEWS_DAYS), symbols)
+        for i, (s, n) in enumerate(zip(symbols, found), 1):
+            if n is not None:
+                news[s] = {"items": n, "asof": market.news_time(s, NEWS_DAYS)
+                           or datetime.now(market.IST).strftime("%d %b %H:%M")}
+            progress(f"News {i}/{len(symbols)}")
+            if i % 8 == 0:
+                publish(build(buckets, names, sizes, prices, news, nifty))
+
+    res = build(buckets, names, sizes, prices, news, nifty)
+    market.save_json(SAVED, res)
     HISTORY.mkdir(exist_ok=True)
-    (HISTORY / f"{res['price_date']}.json").write_text(text, encoding="utf-8")
+    market.save_json(HISTORY / f"{res['price_date']}.json", res)
     return res
 
 
 def saved():
-    try:
-        return json.loads(SAVED.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-
-
-def today():
-    return datetime.now(market.IST).date().isoformat()
+    return market.load_json(SAVED)
 
 
 if __name__ == "__main__":

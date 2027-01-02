@@ -52,8 +52,9 @@ Edit `SENSITIVITY` (which stocks react to crude, metals, Nasdaq and so on) and `
 `python test_sample.py` runs everything on invented data and writes `output/sample.html`.
 
 ## Uptrend & downtrend momentum tab
-Your two lists are in `momentum.txt`; edit that file to change them. The tab runs the analysis on the
-first visit each day. Each run is also saved in `momentum_history/`. To run it without the page:
+Your two lists are in `momentum.txt`; edit that file to change them. The analysis refreshes in the background
+every 15 minutes while the app is open, and the last saved figures show meanwhile. Lot sizes come from
+`fo_mktlots.csv`. Each run is also saved in `momentum_history/`. To run it without the page:
 `python momentum.py`.
 
 ## Smallcap Top 50 tab

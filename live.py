@@ -1,5 +1,6 @@
 """Live index and macro quotes for the dashboard. Reuses the fetch code in premarket.py."""
 import threading, time
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
@@ -14,18 +15,43 @@ _cache, _locks = {}, {"indices": threading.Lock(), "macro": threading.Lock(),
                 "filings": threading.Lock(), "headlines": threading.Lock()}
 
 
+SAVED = Path(__file__).resolve().parent / "quotes_cache.json"
+_cache.update({k: (0, v) for k, v in (market.load_json(SAVED) or {}).items()})   # last session's figures
+_save_lock = threading.Lock()
+
+
+def _fetch(key, fn):
+    old = _cache.get(key)
+    try:
+        res = {"data": fn(), "error": "", "updated": datetime.now(pm.IST).strftime("%d %b %H:%M:%S IST")}
+    except Exception as e:
+        res = {**(old[1] if old else {"data": None, "updated": ""}), "error": str(e)[:200]}
+    _cache[key] = (time.time(), res)
+    try:
+        with _save_lock:
+            market.save_json(SAVED, {k: v[1] for k, v in dict(_cache).items() if v[1]["data"] is not None})
+    except OSError:
+        pass
+    return res
+
+
 def _cached(key, seconds, fn):
-    """Reuse a recent answer; on failure keep the older data and report the error."""
-    with _locks[key]:
-        old = _cache.get(key)
-        if old and time.time() - old[0] < seconds:
-            return old[1]
-        try:
-            res = {"data": fn(), "error": "", "updated": datetime.now(pm.IST).strftime("%d %b %H:%M:%S IST")}
-        except Exception as e:
-            res = {**(old[1] if old else {"data": None, "updated": ""}), "error": str(e)[:200]}
-        _cache[key] = (time.time(), res)
-        return res
+    """Answer at once with what we have; if it is old, fetch a newer copy in the background."""
+    old = _cache.get(key)
+    if old and time.time() - old[0] < seconds:
+        return old[1]
+    lock = _locks[key]
+    if not old:                       # nothing to show yet, so wait for the first answer
+        with lock:
+            return _cache[key][1] if key in _cache else _fetch(key, fn)
+    if lock.acquire(blocking=False):
+        def work():
+            try:
+                _fetch(key, fn)
+            finally:
+                lock.release()
+        threading.Thread(target=work, daemon=True).start()
+    return {**old[1], "stale": True}
 
 
 def _change(last, old):

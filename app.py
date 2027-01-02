@@ -1,5 +1,5 @@
 """Nifty F&O live dashboard.  Start:  python app.py   then open http://127.0.0.1:8000"""
-import subprocess, sys, threading
+import subprocess, sys, threading, time
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -14,16 +14,32 @@ import smallcap
 BASE = Path(__file__).resolve().parent
 app = FastAPI(title="Nifty F&O dashboard")
 
+LIVE_SAVED = BASE / "live_latest.json"
+AGE = {"live": 30 * 60, "mom": 15 * 60, "small": 12 * 60 * 60}   # refresh when older than this
+
 lock = threading.Lock()
-live = {"busy": False, "progress": "", "error": "", "data": None}
+
+
+def state(data):
+    return {"busy": False, "progress": "", "error": "", "data": data, "tried": (data or {}).get("ts", 0)}
+
+
+live = state(market.load_json(LIVE_SAVED))
 report = {"busy": False, "error": ""}
-mom = {"busy": False, "progress": "", "error": "", "data": momentum.saved()}
-small = {"busy": False, "progress": "", "error": "", "data": smallcap.saved()}
+mom = state(momentum.saved())
+small = state(smallcap.saved())
+
+
+def keep(s, path, data):
+    """Show partial results and save them, so they are there even if the app is closed mid-refresh."""
+    s["data"] = data
+    market.save_json(path, data)
 
 
 def run_refresh():
     try:
-        live["data"] = market.collect(lambda m: live.update(progress=m))
+        keep(live, LIVE_SAVED, market.collect(lambda m: live.update(progress=m), live["data"],
+                                              lambda d: keep(live, LIVE_SAVED, d)))
     except Exception as e:
         live["error"] = str(e)       # the previous data stays on screen
     finally:
@@ -41,7 +57,8 @@ def run_small():
 
 def run_momentum():
     try:
-        mom["data"] = momentum.collect(lambda m: mom.update(progress=m))
+        mom["data"] = momentum.collect(lambda m: mom.update(progress=m), mom["data"],
+                                       lambda d: keep(mom, momentum.SAVED, d))
     except Exception as e:
         mom["error"] = str(e)
     finally:
@@ -62,8 +79,29 @@ def run_report():
 def start(state, target):
     with lock:
         if not state["busy"]:
-            state.update(busy=True, error="")
+            state.update(busy=True, error="", tried=time.time())
             threading.Thread(target=target, daemon=True).start()
+
+
+def refresh_if_old(s, target, age):
+    if time.time() - s["tried"] > age:
+        start(s, target)
+
+
+def keep_fresh():
+    """Runs while the app is open, so tabs are up to date even before they are opened."""
+    turn = 0
+    while True:
+        try:
+            refresh_if_old(mom, run_momentum, AGE["mom"])
+            refresh_if_old(live, run_refresh, AGE["live"])
+            refresh_if_old(small, run_small, AGE["small"])
+            if turn % 15 == 0:           # open tabs update themselves; no need to ask NSE every minute
+                quotes.indices(), quotes.macro(), quotes.news()
+            turn += 1
+        except Exception as e:
+            print("Background refresh:", e)
+        time.sleep(60)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -74,6 +112,8 @@ def home():
 @app.get("/api/data")
 def data():
     out = BASE / "output" / "index.html"
+    if live["data"]:
+        refresh_if_old(live, run_refresh, AGE["live"])
     return {**live, "report": {**report, "has_script": (BASE / "premarket.py").exists(),
                                "built": out.stat().st_mtime if out.exists() else None}}
 
@@ -108,6 +148,8 @@ def news():
 
 @app.get("/api/smallcap")
 def smallcap_data():
+    if small["data"]:
+        refresh_if_old(small, run_small, AGE["small"])
     return small
 
 
@@ -124,7 +166,8 @@ def screen_data():
 
 @app.get("/api/momentum")
 def momentum_data():
-    return {**mom, "today": momentum.today()}
+    refresh_if_old(mom, run_momentum, AGE["mom"])
+    return mom
 
 
 @app.post("/api/momentum/refresh")
@@ -143,4 +186,5 @@ def show_report():
 
 if __name__ == "__main__":
     import uvicorn
+    threading.Thread(target=keep_fresh, daemon=True).start()
     uvicorn.run(app, host="127.0.0.1", port=8000)
